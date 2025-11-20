@@ -9,15 +9,18 @@ const TELEGRAM_GROUP_ID = '-5098719805'
 // Global user map to store user information
 let userMap = new Map();
 
+// Track if we're shutting down to prevent multiple cleanup attempts
+let isShuttingDown = false;
+
 // Function to initialize connection and load users
 async function initializeDevice() {
-    // Increased timeout to 30000ms and inactivity timeout to 10000ms for better reliability
-    let zkInstance = new ZKLib('192.168.68.108', 4370, 30000, 10000, 1234);
+    let zkInstance = new ZKLib('192.168.68.108', 4370, 25000, 8000, 1234);
     try {
-        console.log('🔌 Attempting to connect to device at 192.168.68.108:4370...')
+        console.log('🔌 Connecting to device at 192.168.68.108:4370...')
+        console.log('⏳ Please wait...')
         // Create socket to machine 
         await zkInstance.createSocket()
-        console.log('✅ Socket connection established successfully')
+        console.log('✅ Connection established!')
 
         // Get general info like logCapacity, user counts, logs count
         try {
@@ -28,15 +31,17 @@ async function initializeDevice() {
             // Continue anyway, this is not critical
         }
     } catch (e) {
-        console.error('❌ Failed to create socket during initialization:', e.err?.message || e.message || e)
+        const errorMsg = e.err?.message || e.message || e;
+        console.error('❌ Failed to create socket during initialization:', errorMsg)
+        
         if (e.code === 'EADDRINUSE') {
             console.error('⚠️  Address already in use - another instance may be running')
-        } else if (e.err?.message === 'TIMEOUT_ON_WRITING_MESSAGE') {
-            console.error('⚠️  Device timeout - possible causes:')
-            console.error('   • Device is offline or unreachable')
-            console.error('   • Another application is connected to the device')
-            console.error('   • Network connectivity issues')
-            console.error('   • Firewall blocking connection')
+        } else if (errorMsg.includes('TIMEOUT')) {
+            console.error('⚠️  Connection timeout. Possible causes:')
+            console.error('   1. Another application is connected to the device')
+            console.error('   2. Device needs to be power-cycled')
+            console.error('   3. Previous connection not properly closed')
+            console.error('\n💡 Try: Close any ZKTeco software and restart this app')
         }
         throw e; // Re-throw to handle in the calling function
     }
@@ -123,31 +128,31 @@ async function retryFirebaseOperation(operation, operationName, maxRetries = 3) 
 async function checkNewAttendance() {
     let zkInstance = null;
     let retryCount = 0;
-    const maxRetries = 2; // Increased retries for better reliability
+    const maxRetries = 1; // Reduced to 1 retry to stay within 30 seconds
     
     while (retryCount <= maxRetries) {
         try {
             if (retryCount > 0) {
-                console.log(`🔄 Retry attempt ${retryCount}/${maxRetries}...`)
-                // Wait longer before retrying (exponential backoff)
-                await new Promise(resolve => setTimeout(resolve, 2000 * retryCount))
+                console.log(`Retry attempt ${retryCount}/${maxRetries}...`)
+                // Wait a bit before retrying
+                await new Promise(resolve => setTimeout(resolve, 1000))
             }
             
             console.log('\n--- Checking for new attendance logs ---')
             
             // Create fresh connection for each check
             // Parameters: IP, Port, Timeout(ms), InactivityTimeout(ms), SessionID
-            // Increased timeout to 20000ms for more reliable connection
-            zkInstance = new ZKLib('192.168.68.108', 4370, 20000, 10000, 1234);
+            zkInstance = new ZKLib('192.168.68.108', 4370, 15000, 8000, 1234);
             
             try {
-                console.log('🔌 Connecting to device...')
                 await zkInstance.createSocket()
-                console.log('✅ Connected successfully')
+                console.log('✅ Connected to device')
             } catch (socketError) {
-                console.error('❌ Failed to create socket connection:', socketError.err?.message || socketError.message)
-                if (socketError.err?.message === 'TIMEOUT_ON_WRITING_MESSAGE') {
-                    console.error('⚠️  Connection timeout - device may be busy or unreachable')
+                const errorMsg = socketError.err?.message || socketError.message;
+                console.error('❌ Failed to create socket connection:', errorMsg)
+                
+                if (errorMsg && errorMsg.includes('TIMEOUT')) {
+                    console.error('⚠️  Device not responding - may be busy with another connection')
                 }
                 throw socketError; // Re-throw to trigger retry logic
             }
@@ -270,11 +275,11 @@ async function checkNewAttendance() {
             break;
             
         } catch (error) {
-            console.error(`❌ Error checking attendance (attempt ${retryCount + 1}/${maxRetries + 1}):`, error.err?.message || error.message || error)
+            console.error(`Error checking attendance (attempt ${retryCount + 1}/${maxRetries + 1}):`, error.err?.message || error.message || error)
             retryCount++;
             
             if (retryCount > maxRetries) {
-                console.error('⚠️  Max retries reached, will try again on next poll cycle')
+                console.error('Max retries reached, will try again on next poll cycle')
             }
         } finally {
             // Always disconnect to clean up the connection
@@ -282,6 +287,8 @@ async function checkNewAttendance() {
                 try {
                     await zkInstance.disconnect()
                     console.log('🔌 Disconnected from device')
+                    // Wait a moment to ensure clean disconnect
+                    await new Promise(resolve => setTimeout(resolve, 1000))
                 } catch (e) {
                     // Ignore disconnect errors silently
                 }
@@ -293,17 +300,20 @@ async function checkNewAttendance() {
 const test = async () => {
     try {
         // Initialize device and load users once at startup
-        console.log('🚀 Initializing device connection...')
-        console.log('⏳ This may take up to 30 seconds...\n')
+        console.log('\n═══════════════════════════════════════════')
+        console.log('  ZKTeco Attendance Monitoring System')
+        console.log('═══════════════════════════════════════════\n')
+        console.log('📡 Initializing device connection...')
+        
         const zkInstance = await initializeDevice()
         
         // Disconnect after loading users (we'll reconnect for each poll)
         await zkInstance.disconnect()
         console.log('✅ Initial setup complete, device disconnected')
-        console.log('⏱️  Waiting 5 seconds before starting polling...\n')
+        console.log('⏱️  Waiting 3 seconds before starting polling...\n')
         
-        // Wait 5 seconds to let device fully reset
-        await new Promise(resolve => setTimeout(resolve, 5000))
+        // Wait to ensure device is fully ready
+        await new Promise(resolve => setTimeout(resolve, 3000))
         
         // Do initial check for any existing logs
         console.log('\nPerforming initial attendance check...')
@@ -314,68 +324,78 @@ const test = async () => {
             console.log('Continuing with polling mode...')
         }
         
-        // Set up polling every 45 seconds (increased to give device more time to reset)
-        console.log('\n🔄 Starting polling mode - checking for new attendance every 45 seconds')
+        // Set up polling every 30 seconds
+        console.log('\n🔄 Starting polling mode - checking for new attendance every 30 seconds')
         console.log('Press Ctrl+C to stop.\n')
         
         setInterval(async () => {
             try {
                 await checkNewAttendance()
             } catch (pollError) {
-                console.error('❌ Polling cycle error:', pollError.message || pollError)
-                console.log('⏭️  Will retry on next cycle...')
+                console.error('Polling cycle error:', pollError.message || pollError)
+                console.log('Will retry on next cycle...')
             }
-        }, 45000) // 45 seconds = 45000 milliseconds (increased from 30s)
+        }, 30000) // 30 seconds = 30000 milliseconds
         
         // Keep the process running
         process.stdin.resume()
     } catch (error) {
-        console.error('❌ Fatal initialization error:', error.err?.message || error.message || error)
-        console.log('🔄 Attempting to restart in 15 seconds...')
-        console.log('\n💡 Troubleshooting tips:')
-        console.log('   • Ensure device at 192.168.68.108 is powered on and connected')
-        console.log('   • Check if another application is using the device')
-        console.log('   • Verify network connectivity: ping 192.168.68.108')
-        console.log('   • Ensure no firewall is blocking port 4370\n')
+        console.error('Fatal initialization error:', error.message || error)
+        console.log('Attempting to restart in 10 seconds...')
         
-        // Wait 15 seconds and try to restart (increased from 10s)
+        // Wait 10 seconds and try to restart
         setTimeout(() => {
-            console.log('🔄 Restarting...')
+            console.log('Restarting...')
             test().catch(restartError => {
-                console.error('❌ Restart failed:', restartError.err?.message || restartError.message || restartError)
-                console.log('⚠️  Please manually restart the application')
+                console.error('Restart failed:', restartError.message || restartError)
+                console.log('Please manually restart the application')
             })
-        }, 15000)
+        }, 10000)
     }
 }
 
+// Graceful shutdown handler
+async function gracefulShutdown(signal) {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    
+    console.log(`\n\n🛑 Received ${signal} - shutting down gracefully...`)
+    console.log('⏳ Cleaning up connections...')
+    
+    // Give time for any pending operations to complete
+    await new Promise(resolve => setTimeout(resolve, 2000))
+    
+    console.log('✅ Shutdown complete')
+    process.exit(0)
+}
+
+// Register shutdown handlers
+process.on('SIGINT', () => gracefulShutdown('SIGINT'))
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'))
+
 // Global error handlers to prevent crashes
 process.on('uncaughtException', (error) => {
-    console.error('Uncaught Exception:', error.message || error)
+    console.error('❌ Uncaught Exception:', error.message || error)
     console.error('Stack:', error.stack)
-    console.log('Application will continue running...')
+    console.log('⚠️  Application will continue running...')
 })
 
 process.on('unhandledRejection', (reason, promise) => {
-    console.error('Unhandled Rejection at:', promise)
+    console.error('❌ Unhandled Rejection at:', promise)
     console.error('Reason:', reason)
-    console.log('Application will continue running...')
+    console.log('⚠️  Application will continue running...')
 })
 
 // Start the application
-console.log('═══════════════════════════════════════════════════════')
-console.log('   ZKTeco Attendance Monitoring System')
-console.log('═══════════════════════════════════════════════════════\n')
-
 test().catch(error => {
-    console.error('❌ Fatal error during startup:', error.err?.message || error.message || error)
-    console.log('🔄 Attempting to restart in 15 seconds...')
+    console.error('Fatal error during startup:', error.message || error)
+    console.log('Attempting to restart in 10 seconds...')
     
     setTimeout(() => {
-        console.log('🔄 Restarting...')
+        console.log('Restarting...')
         test().catch(restartError => {
-            console.error('❌ Restart failed:', restartError.err?.message || restartError.message || restartError)
-            console.log('⚠️  Please manually restart the application')
+            console.error('Restart failed:', restartError.message || restartError)
+            console.log('Please manually restart the application')
         })
-    }, 15000)
+    }, 10000)
 })
